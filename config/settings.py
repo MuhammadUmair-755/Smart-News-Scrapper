@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 
 import environ
+from corsheaders.defaults import default_headers
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -46,6 +47,11 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    # Serves STATIC_ROOT under gunicorn, which — unlike runserver — does not
+    # serve static files itself. Without it the admin and the DRF browsable API
+    # render unstyled in the container. Must sit directly after
+    # SecurityMiddleware, per WhiteNoise's docs.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -95,11 +101,21 @@ REST_FRAMEWORK = {
 # Shared secret n8n must send in the X-API-Key header to push articles.
 INGEST_API_KEY = env('INGEST_API_KEY')
 
-# Frontend origins allowed to call the read API (React dev servers).
 CORS_ALLOWED_ORIGINS = env.list(
     'CORS_ALLOWED_ORIGINS',
-    default=['http://localhost:5173', 'http://localhost:3000'],
+    default=[
+        'http://localhost:5173',
+        'http://localhost:3000',
+        'https://smart-news-scrapper-ui.vercel.app',
+    ],
 )
+
+# The frontend sends `ngrok-skip-browser-warning` so ngrok's free-tier edge
+# forwards the request instead of answering with its own HTML interstitial.
+# A custom request header makes the call non-simple, so the browser preflights
+# it — and without this the preflight response omits the header from
+# Access-Control-Allow-Headers and the real request is never sent.
+CORS_ALLOW_HEADERS = (*default_headers, 'ngrok-skip-browser-warning')
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
@@ -136,3 +152,19 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Where collectstatic writes. The Docker build runs it once so the image ships
+# with the files already in place.
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        # Compressed, not CompressedManifest: the manifest variant raises at
+        # request time for any file missing from staticfiles.json, which would
+        # turn a forgotten collectstatic into a 500 rather than a plain asset.
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}

@@ -1,0 +1,74 @@
+# Local stack: Django + Postgres.
+#
+# Before the first `up`, stop the hand-run database container — it holds both
+# host port 5433 and the pg_data volume, and two Postgres processes must never
+# open the same data directory:
+#
+#     docker stop news-scrapper
+#     docker compose up --build
+#
+# Compose reads ./.env for both ${...} interpolation below and for the web
+# service's env_file, so POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB must
+# be set there. See .env.example.
+
+name: smart-news-aggregator
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      # Only read when the data directory is empty. pg_data is already
+      # initialised, so on this machine these are inert and the roles that
+      # exist in the volume are what actually apply.
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      # 5433, not 5432: the native Windows Postgres service owns 5432 on this
+      # machine. Only needed so host tools (psql, a GUI) can reach it — the web
+      # container talks to the service over the compose network instead.
+      - '${DB_HOST_PORT:-5433}:5432'
+    healthcheck:
+      # -d as well as -U: without a database, pg_isready reports ready while
+      # the target database is still being recovered.
+      test:
+        ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB -q']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: runtime
+    env_file:
+      # SECRET_KEY, INGEST_API_KEY, DEBUG, ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS.
+      - .env
+    environment:
+      # Overrides the DATABASE_URL in .env, which points at localhost:5433 and
+      # is correct only for Django running natively on the host. Inside the
+      # network the database is `db` on its real port, 5432.
+      #
+      # `environment` wins over `env_file`, and django-environ's read_env uses
+      # setdefault, so a real environment variable also beats the .env baked
+      # into the image — except .env is dockerignored, so none is.
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '${WEB_HOST_PORT:-8000}:8000'
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+    # External so `docker compose down -v` cannot wipe the scraped articles,
+    # and so this stack adopts the volume the hand-run container created rather
+    # than starting from an empty database.
+    #
+    # On a machine that has never had it:  docker volume create pg_data
+    external: true
